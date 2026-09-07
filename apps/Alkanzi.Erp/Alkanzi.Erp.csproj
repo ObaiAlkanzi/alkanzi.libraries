@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk.Web">
+<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -7,20 +7,10 @@
     <UserSecretsId>f3c3434f-2644-42fa-bf8e-65c9053f1e96</UserSecretsId>
   </PropertyGroup>
 
-  <ItemGroup>
-    <PackageReference Include="EFCore.NamingConventions" Version="10.0.1" />
-    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.11">
-      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
-      <PrivateAssets>all</PrivateAssets>
-    </PackageReference>
-    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\..\src\Alkanzi.Auditable.EntityFrameworkCore\Alkanzi.Auditable.EntityFrameworkCore.csproj" />
-    <ProjectReference Include="..\..\src\Alkanzi.Erp.Domain\Alkanzi.Erp.Domain.csproj" />
-    <ProjectReference Include="..\..\src\Alkanzi.Erp.Application\Alkanzi.Erp.Application.csproj" />
-    <ProjectReference Include="..\..\src\Alkanzi.Erp.DataAccess\Alkanzi.Erp.DataAccess.csproj" />
-  </ItemGroup>
+  <!--
+    No database packages and no references to Domain, Application or DataAccess on purpose.
+    This project is a presentation client: everything goes through Alkanzi.Erp.Api. Keeping the
+    EF and Npgsql packages here would leave a second write path one `using` away.
+  -->
 
 </Project>

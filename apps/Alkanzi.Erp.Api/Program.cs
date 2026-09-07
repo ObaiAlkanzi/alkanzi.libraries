@@ -1,8 +1,13 @@
+﻿using System.Data.Common;
 using System.Text;
 using Alkanzi.Erp.Api.Infrastructure;
 using Alkanzi.Erp.Application.Abstractions;
 using Alkanzi.Erp.DataAccess;
+using Alkanzi.Erp.Domain.Security;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Diagnostics;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -68,6 +73,44 @@ builder.Services.AddCors(o => o.AddPolicy(CorsPolicy, p => p
 
 var app = builder.Build();
 
+// The one place an unhandled exception becomes a response. Without it the API had none at
+// all: an unreachable database left AuthController's first query throwing raw Npgsql detail
+// as text/plain, which the web client then failed to parse as JSON and reported as "cannot
+// reach the ERP service" — pointing at the wrong tier entirely.
+app.UseExceptionHandler(errors => errors.Run(async context =>
+{
+    var ex = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+    var log = context.RequestServices.GetRequiredService<ILogger<Program>>();
+
+    // A connection that never opened is an availability problem, not a bad request. 503 tells
+    // the caller to retry and the operator to look at the database rather than at the code.
+    var databaseDown = ex is DbException || ex?.InnerException is DbException;
+
+    if (databaseDown)
+    {
+        log.LogError(ex, "Request to {Path} failed: the database is unreachable.", context.Request.Path);
+    }
+    else
+    {
+        log.LogError(ex, "Unhandled exception for {Path}.", context.Request.Path);
+    }
+
+    context.Response.StatusCode = databaseDown
+        ? StatusCodes.Status503ServiceUnavailable
+        : StatusCodes.Status500InternalServerError;
+
+    await context.Response.WriteAsJsonAsync(new
+    {
+        error = databaseDown ? "database_unavailable" : "server_error",
+        message = databaseDown
+            ? "The service cannot reach its database. This is not a problem with your credentials."
+            : "The service failed to handle the request.",
+        // Detail only where a developer is the one reading it; anywhere else this is exactly
+        // the internal shape an attacker would like to see.
+        detail = app.Environment.IsDevelopment() ? ex?.Message : null,
+    });
+}));
+
 if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
@@ -81,5 +124,37 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapControllers();
+
+// Schema and seed data belong to whichever process owns the connection, and that is this one:
+// the web project is a pure API client. Development only — anywhere else the schema is applied
+// deliberately, by `dotnet ef database update` or a generated script, not by a starting app.
+if (app.Environment.IsDevelopment())
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var sp = scope.ServiceProvider;
+    var log = sp.GetRequiredService<ILogger<Program>>();
+    try
+    {
+        var db = sp.GetRequiredService<ErpDbContext>();
+        await db.Database.MigrateAsync();
+
+        await SecuritySeeder.SeedAsync(
+            db,
+            sp.GetRequiredService<UserManager<ApplicationUser>>(),
+            sp.GetRequiredService<RoleManager<ApplicationRole>>(),
+            log,
+            adminEmail: builder.Configuration["Seed:AdminEmail"] ?? "obaialkanzi@gmail.com",
+            adminPassword: builder.Configuration["Seed:AdminPassword"] ?? "123",
+            adminFullName: builder.Configuration["Seed:AdminFullName"] ?? "Obai");
+
+        await DevSeed.SeedAsync(db);
+    }
+    catch (Exception ex)
+    {
+        // A database that is not reachable must not stop the API from starting: the failure
+        // stays in the log rather than becoming a startup crash with nowhere to read it.
+        log.LogError(ex, "Database initialisation failed. Is PostgreSQL running?");
+    }
+}
 
 app.Run();

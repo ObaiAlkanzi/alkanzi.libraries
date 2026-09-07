@@ -10,7 +10,9 @@ services:
       # ordering differ between a developer's machine and the server.
       POSTGRES_INITDB_ARGS: "--locale=C --encoding=UTF8"
     ports:
-      - "5432:5432"
+      # 5433 on the host: a locally installed PostgreSQL already owns 5432 on this machine, and
+      # a clash there fails at "port is already allocated" with no hint as to which server won.
+      - "5433:5432"
     volumes:
       - alkanzi-pgdata:/var/lib/postgresql/data
     healthcheck:

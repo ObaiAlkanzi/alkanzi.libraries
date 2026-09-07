@@ -26,6 +26,36 @@ Alkanzi.Libraries.slnx
    └─ Alkanzi.Auditable.EntityFrameworkCore.OracleTests/ # Testcontainers or a live ERP (needs Docker)
 ```
 
+## The ERP apps and their database
+
+`apps/Alkanzi.Erp.Api` is the only process that opens the database; `apps/Alkanzi.Erp` is a
+presentation client that reaches it over HTTP. The schema lives in
+`src/Alkanzi.Erp.DataAccess/Migrations` and targets PostgreSQL.
+
+The connection string in `apps/Alkanzi.Erp.Api/appsettings.json` is a committed template with no
+password. Supply the credentials out of source control:
+
+```powershell
+dotnet user-secrets set "ConnectionStrings:Postgres" "Host=localhost;Port=5432;Database=alkanzi_erp;Username=postgres;Password=***;Include Error Detail=true" --project apps/Alkanzi.Erp.Api
+dotnet user-secrets set "Jwt:SigningKey" "<at least 32 bytes of random text>" --project apps/Alkanzi.Erp.Api
+```
+
+`docker compose up -d` starts a matching PostgreSQL (`postgres`/`postgres` on 5432) for anyone
+without a local server.
+
+In Development the API applies pending migrations and seeds on startup. To manage the schema by
+hand, the EF tools run against the data-access project on their own — `ErpDbContextFactory`
+builds the context without booting a host, so no `Jwt:SigningKey` is needed:
+
+```powershell
+$env:ALKANZI_POSTGRES_CONNECTION = "Host=localhost;Port=5432;Database=alkanzi_erp;Username=postgres;Password=***"
+dotnet ef migrations add <Name> --project src/Alkanzi.Erp.DataAccess
+dotnet ef database update      --project src/Alkanzi.Erp.DataAccess
+```
+
+Without that variable the factory falls back to the same passwordless template, which the server
+rejects with *"No password has been provided but the backend requires one"*.
+
 ## Oracle integration tests
 
 `Alkanzi.Auditable.EntityFrameworkCore.OracleTests` runs against a real Oracle instance via [Testcontainers](https://dotnet.testcontainers.org/), covering the provider-specific behaviour SQLite cannot express — chiefly the function-based unique index that lets a code be reused after its holder is soft-deleted.
