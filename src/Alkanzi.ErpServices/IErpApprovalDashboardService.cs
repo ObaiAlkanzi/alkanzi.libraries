@@ -16,7 +16,14 @@ public sealed record ApprovalDashboardRow(
     string? DisplayName,
     string? MainDocType,
     int? BranchId = null,
-    int? CompId = null);
+    int? CompId = null,
+    // Display extras for the pending-approval inbox (grouped by company): the
+    // transaction's remarks, its company name (SM_COMPANY_MASTER), and the requester's
+    // name + email (AspNetUsers, by UserId = CreatedBy). Null when the lookup has none.
+    string? Remarks = null,
+    string? CompanyName = null,
+    string? CreatedByName = null,
+    string? CreatedByEmail = null);
 
 /// <summary>
 /// Which approval rows a dashboard query returns, by <c>APPROVE_STATUS</c>.

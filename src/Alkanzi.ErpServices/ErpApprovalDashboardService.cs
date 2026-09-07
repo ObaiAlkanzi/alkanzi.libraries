@@ -297,8 +297,12 @@ public sealed class ErpApprovalDashboardService : IErpApprovalDashboardService
         where.Add($"(WORKFLOW_ID, APPROVE_LEVEL) IN ({tuples})");
 
         var sql =
-            "SELECT ID, DOC_DATE, APPROVE_STATUS, APPROVE_LEVEL, WORKFLOW_ID, CREATED_BY, CREATED_AT, BRANCH_ID, COMP_ID " +
-            $"FROM {tableName} WHERE {string.Join(" AND ", where)}";
+            "SELECT t.ID, t.DOC_DATE, t.APPROVE_STATUS, t.APPROVE_LEVEL, t.WORKFLOW_ID, t.CREATED_BY, t.CREATED_AT, t.BRANCH_ID, t.COMP_ID, " +
+            "t.REMARKS, " +
+            "(SELECT NAME FROM SM_COMPANY_MASTER WHERE ID = t.COMP_ID AND ROWNUM = 1) AS COMPANY_NAME, " +
+            "(SELECT TRIM(u.\"First_Name\" || ' ' || u.\"Last_Name\") FROM \"AspNetUsers\" u WHERE u.\"UserId\" = t.CREATED_BY AND ROWNUM = 1) AS CREATED_BY_NAME, " +
+            "(SELECT u.\"Email\" FROM \"AspNetUsers\" u WHERE u.\"UserId\" = t.CREATED_BY AND ROWNUM = 1) AS CREATED_BY_EMAIL " +
+            $"FROM {tableName} t WHERE {string.Join(" AND ", where)}";
 
         try
         {
@@ -329,7 +333,11 @@ public sealed class ErpApprovalDashboardService : IErpApprovalDashboardService
                         s?.DisplayName,
                         s?.MainDocType,
                         NullableInt(reader, "BRANCH_ID"),
-                        NullableInt(reader, "COMP_ID")
+                        NullableInt(reader, "COMP_ID"),
+                        Str(reader, "REMARKS"),
+                        Str(reader, "COMPANY_NAME"),
+                        Str(reader, "CREATED_BY_NAME"),
+                        Str(reader, "CREATED_BY_EMAIL")
                         );
                 },
                 cancellationToken).ConfigureAwait(false);
@@ -503,8 +511,12 @@ public sealed class ErpApprovalDashboardService : IErpApprovalDashboardService
         }
 
         var sql =
-            "SELECT ID, DOC_DATE, APPROVE_STATUS, APPROVE_LEVEL, WORKFLOW_ID, CREATED_BY, CREATED_AT, BRANCH_ID, COMP_ID " +
-            $"FROM {menu.TableName!.Trim()} WHERE {string.Join(" AND ", where)}";
+            "SELECT t.ID, t.DOC_DATE, t.APPROVE_STATUS, t.APPROVE_LEVEL, t.WORKFLOW_ID, t.CREATED_BY, t.CREATED_AT, t.BRANCH_ID, t.COMP_ID, " +
+            "t.REMARKS, " +
+            "(SELECT NAME FROM SM_COMPANY_MASTER WHERE ID = t.COMP_ID AND ROWNUM = 1) AS COMPANY_NAME, " +
+            "(SELECT TRIM(u.\"First_Name\" || ' ' || u.\"Last_Name\") FROM \"AspNetUsers\" u WHERE u.\"UserId\" = t.CREATED_BY AND ROWNUM = 1) AS CREATED_BY_NAME, " +
+            "(SELECT u.\"Email\" FROM \"AspNetUsers\" u WHERE u.\"UserId\" = t.CREATED_BY AND ROWNUM = 1) AS CREATED_BY_EMAIL " +
+            $"FROM {menu.TableName!.Trim()} t WHERE {string.Join(" AND ", where)}";
 
         try
         {
@@ -529,7 +541,11 @@ public sealed class ErpApprovalDashboardService : IErpApprovalDashboardService
                     menu.DisplayName,
                     menu.MainDocType,
                     NullableInt(reader, "BRANCH_ID"),
-                    NullableInt(reader, "COMP_ID")),
+                    NullableInt(reader, "COMP_ID"),
+                    Str(reader, "REMARKS"),
+                    Str(reader, "COMPANY_NAME"),
+                    Str(reader, "CREATED_BY_NAME"),
+                    Str(reader, "CREATED_BY_EMAIL")),
                 cancellationToken).ConfigureAwait(false);
         }
         catch (OracleException)

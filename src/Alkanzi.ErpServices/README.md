@@ -528,6 +528,15 @@ dotnet test tests/Alkanzi.ErpServices.OracleTests
 
 ## Version history
 
+### 4.0.8
+
+- **`ApprovalDashboardRow` now carries display fields for a grouped approval inbox: `Remarks`, `CompanyName`, `CreatedByName` and `CreatedByEmail` (all `string?`).** Both `GetDataAsync` and `GetUserDataAsync` now enrich each row:
+  - `Remarks` — the transaction's `REMARKS` column.
+  - `CompanyName` — the transaction's `COMP_ID` mapped to `SM_COMPANY_MASTER.NAME`.
+  - `CreatedByName` / `CreatedByEmail` — the requester (`CREATED_BY`) mapped to `AspNetUsers` by `"UserId"`, as `TRIM("First_Name" || ' ' || "Last_Name")` and `"Email"`.
+
+  The company and user lookups are correlated sub-selects guarded with `AND ROWNUM = 1`, so a duplicate master row can't raise `ORA-01427` (which the `OracleException` guard would otherwise turn into a whole doc-type being skipped). All four are optional trailing properties, so existing positional construction is unaffected, and any row/lookup that resolves to nothing is simply `null`. This powers the workspace "Pending for Approval" inbox, which groups by `CompanyName` and shows remarks + requester (name/email) per transaction.
+
 ### 4.0.7
 
 - **New `GetSecurityGroupWorkflowsAsync(securityGroupId)`** on `IErpApprovalDashboardService` — the workflow forms a security group sits on, as `SecurityGroupWorkflow(WorkflowId, Name, SecurityGroupId)` from `SM_WORKFLOW_LVL_SECURITY_GROUPS` joined to `SM_WORKFLOW_FORMS`, both `IS_DELETED = 0`. `DISTINCT`, so a group on several levels of the same form yields that form once. Use `GetUserScopeAsync` instead when the level matters.
