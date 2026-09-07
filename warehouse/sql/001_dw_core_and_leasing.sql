@@ -4,19 +4,36 @@
 -- An analytical star schema kept SEPARATE from the transactional/app tables so
 -- heavy reporting never contends with the live application. It is loaded on a
 -- schedule by the .NET ETL job (apps/Alkanzi.Erp.Dw.Etl) from the Oracle
--- Flexion ERP (the operational source of truth).
+-- Flexion ERPs (the operational sources of truth).
+--
+-- MULTI-SOURCE / MULTI-COMPANY:
+--   The group runs several businesses in SEPARATE Oracle databases — Fakhruddin
+--   Properties, Fakhruddin General Trading (FGT), Sterling Perfumes. Their source
+--   ids are unique only WITHIN a database and collide across them (e.g. company
+--   ID 1 exists in all three; org id 1 in both Trading and Sterling). So a bare
+--   source id is NOT a valid warehouse key. Every dimension/fact therefore carries
+--   a `source_system` code (PROPERTIES | TRADING | STERLING), assigned by the ETL
+--   per source DB, and its natural key is COMPOSITE: (source_system, <source>_id).
+--   Surrogate `<table>_key` values (identity) are globally unique inside `dw`, so
+--   facts join on those and the source-id collisions never surface.
 --
 -- Conventions:
---   * Surrogate keys: <table>_key, GENERATED ALWAYS AS IDENTITY.
---   * Natural/business key: the source Oracle id, kept UNIQUE for idempotent
---     upserts (ON CONFLICT (<source>_id)).
+--   * Surrogate keys: <table>_key, GENERATED ALWAYS AS IDENTITY (facts join on these).
+--   * Natural/business key: (source_system, <source>_id), kept UNIQUE for idempotent
+--     upserts (ON CONFLICT (source_system, <source>_id) DO UPDATE).
 --   * dw_loaded_at on every row for lineage / incremental debugging.
---   * Dates join to dim_date on an int YYYYMMDD key.
+--   * Dates join to dim_date on an int YYYYMMDD key (dim_date is source-agnostic).
 --   * Idempotent DDL (IF NOT EXISTS) so it can be re-run safely.
 --
+-- Tenant hierarchy: source_system (which DB) ─► dim_organization (ORG_ID)
+--                   ─► dim_company (COMP_ID) ─► the per-business entities.
+--   NOTE: source_system and organization are NOT the same — org ids collide across
+--   DBs, so the explicit source code is still required to tell the databases apart.
+--
 -- Target: PostgreSQL 18, database `alkanzi_erp`.
--- Pilot subject area: Leasing (fact_lease). More marts (finance, calls,
--- inventory) follow the same pattern.
+-- Pilot subject area: Leasing (fact_lease, PROPERTIES). More marts (trading
+-- sales/purchase/inventory for FGT + Sterling, finance, calls) follow the same
+-- pattern — same conformed dims, company_key on every fact.
 -- ============================================================================
 
 CREATE SCHEMA IF NOT EXISTS dw;
@@ -27,6 +44,7 @@ CREATE SCHEMA IF NOT EXISTS dw;
 CREATE TABLE IF NOT EXISTS dw.etl_run_log (
     run_id       bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     job_name     text        NOT NULL,
+    source_system text,                                     -- which source DB this run loaded
     started_at   timestamptz NOT NULL DEFAULT now(),
     finished_at  timestamptz,
     status       text        NOT NULL DEFAULT 'RUNNING',   -- RUNNING | SUCCESS | FAILED
@@ -36,7 +54,7 @@ CREATE TABLE IF NOT EXISTS dw.etl_run_log (
 );
 
 -- ---------------------------------------------------------------------------
--- Date dimension. Populated once for a wide range by the ETL (or seeded here).
+-- Date dimension — source-agnostic (shared by every source system).
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dw.dim_date (
     date_key    int  PRIMARY KEY,           -- YYYYMMDD
@@ -70,57 +88,95 @@ FROM generate_series(date '2015-01-01', date '2035-12-31', interval '1 day') AS 
 ON CONFLICT (date_key) DO NOTHING;
 
 -- ---------------------------------------------------------------------------
--- Dimensions (source id kept as the natural key for idempotent upserts).
+-- Tenant dimensions. Natural key is (source_system, <source>_id) because ids
+-- collide across the source databases. dim_company rolls up to dim_organization.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS dw.dim_organization (
+    organization_key int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system    text NOT NULL,             -- PROPERTIES | TRADING | STERLING
+    org_id           int  NOT NULL,             -- <source>.ORG_ID (unique only within its DB)
+    name             text,
+    dw_loaded_at     timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_organization UNIQUE (source_system, org_id)
+);
+
+-- NOTE: assumes SM_COMPANY_MASTER.ID is a single-column PK (unique across the
+-- whole source DB). If a company id is only unique within an organization, extend
+-- the natural key to (source_system, org_id, company_id).
+CREATE TABLE IF NOT EXISTS dw.dim_company (
+    company_key      int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system    text NOT NULL,             -- PROPERTIES | TRADING | STERLING
+    company_id       int  NOT NULL,             -- SM_COMPANY_MASTER.ID (unique only within its DB)
+    name             text,
+    organization_id  int,                        -- source ORG_ID (lineage)
+    organization_key int REFERENCES dw.dim_organization(organization_key),
+    dw_loaded_at     timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_company UNIQUE (source_system, company_id)
+);
+
+-- ---------------------------------------------------------------------------
+-- Per-business dimensions (source id + source_system as the composite natural key).
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dw.dim_project (
-    project_key  int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    project_id   int  NOT NULL UNIQUE,       -- PM_PROJECT_MASTER.ID
-    name         text,
-    location     text,
-    dw_loaded_at timestamptz NOT NULL DEFAULT now()
+    project_key   int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system text NOT NULL,
+    project_id    int  NOT NULL,               -- PM_PROJECT_MASTER.ID
+    name          text,
+    location      text,
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_project UNIQUE (source_system, project_id)
 );
 
 CREATE TABLE IF NOT EXISTS dw.dim_building (
-    building_key int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    building_id  int  NOT NULL UNIQUE,       -- PM_BUILDING_MASTER.ID
-    name         text,
-    code         text,
-    project_id   int,                        -- source project id (for lineage)
-    project_key  int REFERENCES dw.dim_project(project_key),
-    dw_loaded_at timestamptz NOT NULL DEFAULT now()
+    building_key  int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system text NOT NULL,
+    building_id   int  NOT NULL,               -- PM_BUILDING_MASTER.ID
+    name          text,
+    code          text,
+    project_id    int,                          -- source project id (for lineage)
+    project_key   int REFERENCES dw.dim_project(project_key),
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_building UNIQUE (source_system, building_id)
 );
 
 CREATE TABLE IF NOT EXISTS dw.dim_unit (
-    unit_key     int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    unit_id      int  NOT NULL UNIQUE,       -- PM_UNIT_MASTER.ID
-    code         text,
-    building_id  int,
-    building_key int REFERENCES dw.dim_building(building_key),
-    unit_type    text,
-    floor        text,
-    area_sqft    numeric(18,2),
-    dw_loaded_at timestamptz NOT NULL DEFAULT now()
+    unit_key      int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system text NOT NULL,
+    unit_id       int  NOT NULL,               -- PM_UNIT_MASTER.ID
+    code          text,
+    building_id   int,
+    building_key  int REFERENCES dw.dim_building(building_key),
+    unit_type     text,
+    floor         text,
+    area_sqft     numeric(18,2),
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_unit UNIQUE (source_system, unit_id)
 );
 
 CREATE TABLE IF NOT EXISTS dw.dim_customer (
-    customer_key int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    customer_id  int  NOT NULL UNIQUE,       -- FM_CUSTOMER_MASTER.ID
-    name         text,
-    display_name text,
-    dw_loaded_at timestamptz NOT NULL DEFAULT now()
+    customer_key  int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system text NOT NULL,
+    customer_id   int  NOT NULL,               -- FM_CUSTOMER_MASTER.ID
+    name          text,
+    display_name  text,
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_customer UNIQUE (source_system, customer_id)
 );
 
 -- ---------------------------------------------------------------------------
--- Fact: one row per lease (PM_RESERVATIONS). Additive measures + FKs to dims;
+-- Fact: one row per lease (PM_RESERVATIONS, PROPERTIES). Additive measures + FKs
+-- to dims (incl. company_key so leases roll up by company / organization / group);
 -- statuses kept as degenerate attributes for the pilot (promote to junk/SCD
 -- dimensions later if needed).
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dw.fact_lease (
     lease_key            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    reservation_id       int NOT NULL UNIQUE,          -- PM_RESERVATIONS.ID (natural key)
+    source_system        text NOT NULL,                -- PROPERTIES (this mart)
+    reservation_id       int  NOT NULL,                -- PM_RESERVATIONS.ID (natural key, per source)
     doc_num              text,
     short_name           text,
     -- dimension keys
+    company_key          int REFERENCES dw.dim_company(company_key),
     project_key          int REFERENCES dw.dim_project(project_key),
     building_key         int REFERENCES dw.dim_building(building_key),
     customer_key         int REFERENCES dw.dim_customer(customer_key),
@@ -143,9 +199,11 @@ CREATE TABLE IF NOT EXISTS dw.fact_lease (
     created_by           int,
     created_by_name      text,
     created_at           timestamptz,
-    dw_loaded_at         timestamptz NOT NULL DEFAULT now()
+    dw_loaded_at         timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_fact_lease UNIQUE (source_system, reservation_id)
 );
 
+CREATE INDEX IF NOT EXISTS ix_fact_lease_company  ON dw.fact_lease (company_key);
 CREATE INDEX IF NOT EXISTS ix_fact_lease_project  ON dw.fact_lease (project_key);
 CREATE INDEX IF NOT EXISTS ix_fact_lease_building ON dw.fact_lease (building_key);
 CREATE INDEX IF NOT EXISTS ix_fact_lease_customer ON dw.fact_lease (customer_key);
