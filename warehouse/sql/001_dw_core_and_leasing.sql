@@ -100,6 +100,20 @@ CREATE TABLE IF NOT EXISTS dw.dim_organization (
     CONSTRAINT uq_dim_organization UNIQUE (source_system, org_id)
 );
 
+-- Currency dimension (conformed). Companies and the trading sales/purchase facts
+-- reference it (e.g. FGT companies are DHS, Fakhruddin Oman is OMR). Natural key
+-- (source_system, currency_id); conform to ISO codes later if cross-source
+-- reporting needs a single "AED" row shared by all sources.
+CREATE TABLE IF NOT EXISTS dw.dim_currency (
+    currency_key  int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system text NOT NULL,
+    currency_id   int  NOT NULL,               -- source CURRENCY_ID (per DB)
+    code          text,                         -- short code, e.g. DHS / OMR (CURRENCY_NAME)
+    name          text,
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_currency UNIQUE (source_system, currency_id)
+);
+
 -- NOTE: assumes SM_COMPANY_MASTER.ID is a single-column PK (unique across the
 -- whole source DB). If a company id is only unique within an organization, extend
 -- the natural key to (source_system, org_id, company_id).
@@ -110,8 +124,23 @@ CREATE TABLE IF NOT EXISTS dw.dim_company (
     name             text,
     organization_id  int,                        -- source ORG_ID (lineage)
     organization_key int REFERENCES dw.dim_organization(organization_key),
+    currency_id      int,                        -- source CURRENCY_ID (lineage)
+    currency_key     int REFERENCES dw.dim_currency(currency_key),
     dw_loaded_at     timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT uq_dim_company UNIQUE (source_system, company_id)
+);
+
+-- Branch dimension. A branch belongs to a company (companies carry TOTAL_BRANCHES;
+-- FGT itself has 8). Natural key (source_system, branch_id); rolls up to dim_company.
+CREATE TABLE IF NOT EXISTS dw.dim_branch (
+    branch_key    int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_system text NOT NULL,
+    branch_id     int  NOT NULL,               -- SM_BRANCH_MASTER.ID (per source)
+    name          text,
+    company_id    int,                          -- source company id (lineage)
+    company_key   int REFERENCES dw.dim_company(company_key),
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT uq_dim_branch UNIQUE (source_system, branch_id)
 );
 
 -- ---------------------------------------------------------------------------

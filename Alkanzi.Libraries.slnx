@@ -6,6 +6,7 @@
     <Project Path="apps/Alkanzi.Erp/Alkanzi.Erp.csproj">
       <Build Solution="Debug|*" Project="false" />
     </Project>
+    <Project Path="apps/Alkanzi.Erp.Dw.Etl/Alkanzi.Erp.Dw.Etl.csproj" />
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Alkanzi.ApprovalWorkflow/Alkanzi.ApprovalWorkflow.csproj" />
@@ -22,6 +23,10 @@
     </Project>
     <Project Path="src/Alkanzi.ErpServices/Alkanzi.ErpServices.csproj" />
     <Project Path="src/Alkanzi.SearchEngine/Alkanzi.SearchEngine.csproj" />
+  </Folder>
+  <Folder Name="/warehouse/">
+    <File Path="warehouse/README.md" />
+    <File Path="warehouse/sql/001_dw_core_and_leasing.sql" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Alkanzi.ApprovalWorkflow.Tests/Alkanzi.ApprovalWorkflow.Tests.csproj" />
