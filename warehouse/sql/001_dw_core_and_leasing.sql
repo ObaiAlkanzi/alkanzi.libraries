@@ -23,8 +23,8 @@
 --   expires the current row (kept for history — never hard-deleted, so facts that
 --   reference an old version stay valid). A partial unique index enforces exactly
 --   one CURRENT version per business key; facts join to the current version's key.
---   (dim_project/building/unit/customer are still Type-1 stubs — they adopt the
---   same SCD2 shape when their loaders are built.)
+--   All master dims (organization, currency, company, branch, project, building,
+--   unit, customer) use this SCD2 shape.
 --
 -- Conventions:
 --   * Surrogate keys: <table>_key, GENERATED ALWAYS AS IDENTITY (facts join on these).
@@ -155,7 +155,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_dim_branch_current
     ON dw.dim_branch (source_system, branch_id) WHERE is_current;
 
 -- ---------------------------------------------------------------------------
--- Per-business dimensions (Type-1 stubs for now; adopt SCD2 when loaders exist).
+-- Per-business dimensions (SCD Type 2, same shape as the tenant dims).
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS dw.dim_project (
     project_key   int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -163,9 +163,13 @@ CREATE TABLE IF NOT EXISTS dw.dim_project (
     project_id    int  NOT NULL,               -- PM_PROJECT_MASTER.ID
     name          text,
     location      text,
-    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT uq_dim_project UNIQUE (source_system, project_id)
+    valid_from    timestamptz NOT NULL DEFAULT now(),
+    valid_to      timestamptz,
+    is_current    boolean NOT NULL DEFAULT true,
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dim_project_current
+    ON dw.dim_project (source_system, project_id) WHERE is_current;
 
 CREATE TABLE IF NOT EXISTS dw.dim_building (
     building_key  int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -175,9 +179,13 @@ CREATE TABLE IF NOT EXISTS dw.dim_building (
     code          text,
     project_id    int,                          -- source project id (for lineage)
     project_key   int REFERENCES dw.dim_project(project_key),
-    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT uq_dim_building UNIQUE (source_system, building_id)
+    valid_from    timestamptz NOT NULL DEFAULT now(),
+    valid_to      timestamptz,
+    is_current    boolean NOT NULL DEFAULT true,
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dim_building_current
+    ON dw.dim_building (source_system, building_id) WHERE is_current;
 
 CREATE TABLE IF NOT EXISTS dw.dim_unit (
     unit_key      int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -189,9 +197,13 @@ CREATE TABLE IF NOT EXISTS dw.dim_unit (
     unit_type     text,
     floor         text,
     area_sqft     numeric(18,2),
-    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT uq_dim_unit UNIQUE (source_system, unit_id)
+    valid_from    timestamptz NOT NULL DEFAULT now(),
+    valid_to      timestamptz,
+    is_current    boolean NOT NULL DEFAULT true,
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dim_unit_current
+    ON dw.dim_unit (source_system, unit_id) WHERE is_current;
 
 CREATE TABLE IF NOT EXISTS dw.dim_customer (
     customer_key  int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -199,9 +211,13 @@ CREATE TABLE IF NOT EXISTS dw.dim_customer (
     customer_id   int  NOT NULL,               -- FM_CUSTOMER_MASTER.ID
     name          text,
     display_name  text,
-    dw_loaded_at  timestamptz NOT NULL DEFAULT now(),
-    CONSTRAINT uq_dim_customer UNIQUE (source_system, customer_id)
+    valid_from    timestamptz NOT NULL DEFAULT now(),
+    valid_to      timestamptz,
+    is_current    boolean NOT NULL DEFAULT true,
+    dw_loaded_at  timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_dim_customer_current
+    ON dw.dim_customer (source_system, customer_id) WHERE is_current;
 
 -- ---------------------------------------------------------------------------
 -- Fact: one row per lease (PM_RESERVATIONS, PROPERTIES). FKs point to the dim
