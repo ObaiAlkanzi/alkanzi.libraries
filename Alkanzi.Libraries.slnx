@@ -27,6 +27,7 @@
   <Folder Name="/warehouse/">
     <File Path="warehouse/README.md" />
     <File Path="warehouse/sql/001_dw_core_and_leasing.sql" />
+    <File Path="warehouse/sql/002_dw_invoices.sql" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Alkanzi.ApprovalWorkflow.Tests/Alkanzi.ApprovalWorkflow.Tests.csproj" />

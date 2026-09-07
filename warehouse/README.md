@@ -57,7 +57,8 @@ Trading and Sterling share the same sales/purchase/inventory facts, differing on
 
 | File | Contents |
 |------|----------|
-| `sql/001_dw_core_and_leasing.sql` | `dw` schema, `etl_run_log`, `dim_date` (seeded 2015–2035), tenant dims `dim_organization` / `dim_company`, per-business dims `dim_project/building/unit/customer`, `fact_lease` (grain = one reservation). All source-scoped by `source_system`. |
+| `sql/001_dw_core_and_leasing.sql` | `dw` schema, `etl_run_log`, `dim_date` (seeded 2015–2035), tenant dims `dim_organization` / `dim_currency` / `dim_company` / `dim_branch`, per-business dims `dim_project/building/unit/customer`, `fact_lease` (grain = one reservation). Master dims are SCD Type 2; all source-scoped by `source_system`. |
+| `sql/002_dw_invoices.sql` | Invoices mart: new SCD2 dims `dim_item` / `dim_vendor` / `dim_invoice_type`, and line-grain facts `fact_sales_invoice_line` (AR) + `fact_purchase_invoice_line` (AP). Dual-currency measures (`_doc` + `_base`) for cross-company totals. |
 
 Pilot subject area is **Leasing** (`fact_lease`, `PROPERTIES`), fed from
 `PM_RESERVATIONS` enriched via the same joins the app's `PM_LEASE_WS_VM` uses
