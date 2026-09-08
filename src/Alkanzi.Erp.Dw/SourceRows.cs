@@ -12,6 +12,10 @@ public sealed record CompanyRow(int CompanyId, string? Name, int? OrganizationId
 
 public sealed record BranchRow(int BranchId, string? Name, int? CompanyId);
 
+public sealed record CustomerRow(int CustomerId, string? Name, string? DisplayName);
+
+public sealed record VendorRow(int VendorId, string? Name, string? DisplayName);
+
 /// <summary>Outcome of one Load call.</summary>
 /// <param name="Source">Rows received.</param>
 /// <param name="Written">New SCD2 versions written (new key or a tracked change).</param>

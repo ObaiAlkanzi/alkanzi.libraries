@@ -74,6 +74,32 @@ public sealed class DwLoader(NpgsqlDataSource pg)
         return new LoadResult(rows.Count, written, expired);
     }
 
+    public async Task<LoadResult> LoadCustomers(string ss, IReadOnlyList<CustomerRow> rows, LoadOptions? opts = null)
+    {
+        int written = 0; var seen = new List<int>();
+        foreach (var r in rows)
+        {
+            seen.Add(r.CustomerId);
+            written += await Scd2Upsert("dim_customer", "customer_id", ss, r.CustomerId,
+                [("name", r.Name), ("display_name", r.DisplayName)]);
+        }
+        int expired = await ExpireMissingIf(opts, "dim_customer", "customer_id", ss, seen);
+        return new LoadResult(rows.Count, written, expired);
+    }
+
+    public async Task<LoadResult> LoadVendors(string ss, IReadOnlyList<VendorRow> rows, LoadOptions? opts = null)
+    {
+        int written = 0; var seen = new List<int>();
+        foreach (var r in rows)
+        {
+            seen.Add(r.VendorId);
+            written += await Scd2Upsert("dim_vendor", "vendor_id", ss, r.VendorId,
+                [("name", r.Name), ("display_name", r.DisplayName)]);
+        }
+        int expired = await ExpireMissingIf(opts, "dim_vendor", "vendor_id", ss, seen);
+        return new LoadResult(rows.Count, written, expired);
+    }
+
     // ---- SCD2 core ----------------------------------------------------------
 
     // Insert/expire one business key as SCD Type 2. Returns 1 if a new version was

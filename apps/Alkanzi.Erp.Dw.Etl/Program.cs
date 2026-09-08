@@ -54,6 +54,8 @@ foreach (var src in sources)
         var currencies = await ExtractCurrencies(ora);
         var companies = await ExtractCompanies(ora, src.OrgIds);
         var branches  = await ExtractBranches(ora, src.OrgIds);
+        var customers = await ExtractCustomers(ora);
+        var vendors   = await ExtractVendors(ora);
         var companyIds = companies.Select(c => c.CompanyId).ToArray();
 
         // --- Transform + Load (reusable DwLoader) ---
@@ -61,6 +63,8 @@ foreach (var src in sources)
         written += Log("dim_currency",     await loader.LoadCurrencies(src.SourceSystem, currencies));
         written += Log("dim_company",      await loader.LoadCompanies(src.SourceSystem, companies, expireOrgScope: src.OrgIds));
         written += Log("dim_branch",       await loader.LoadBranches(src.SourceSystem, branches, expireCompanyScope: companyIds));
+        written += Log("dim_customer",     await loader.LoadCustomers(src.SourceSystem, customers));
+        written += Log("dim_vendor",       await loader.LoadVendors(src.SourceSystem, vendors));
 
         await FinishRun(pg, runId, "SUCCESS", written, null);
         Console.WriteLine($"   {src.SourceSystem}: {written} version(s) written.");
@@ -125,6 +129,26 @@ static async Task<List<BranchRow>> ExtractBranches(OracleConnection ora, int[]? 
     using var r = await cmd.ExecuteReaderAsync();
     while (await r.ReadAsync())
         list.Add(new BranchRow(Convert.ToInt32(r["ID"]), NStr(r["NAME"]), NInt(r["COMPANY_ID"])));
+    return list;
+}
+
+static async Task<List<CustomerRow>> ExtractCustomers(OracleConnection ora)
+{
+    var list = new List<CustomerRow>();
+    using var cmd = new OracleCommand("SELECT ID, NAME, DISPLAY_NAME FROM FM_CUSTOMER_MASTER WHERE NVL(IS_DELETED,0) = 0", ora);
+    using var r = await cmd.ExecuteReaderAsync();
+    while (await r.ReadAsync())
+        list.Add(new CustomerRow(Convert.ToInt32(r["ID"]), NStr(r["NAME"]), NStr(r["DISPLAY_NAME"])));
+    return list;
+}
+
+static async Task<List<VendorRow>> ExtractVendors(OracleConnection ora)
+{
+    var list = new List<VendorRow>();
+    using var cmd = new OracleCommand("SELECT ID, NAME, DISPLAY_NAME FROM FM_SUPPLIER_MASTER WHERE NVL(IS_DELETED,0) = 0", ora);
+    using var r = await cmd.ExecuteReaderAsync();
+    while (await r.ReadAsync())
+        list.Add(new VendorRow(Convert.ToInt32(r["ID"]), NStr(r["NAME"]), NStr(r["DISPLAY_NAME"])));
     return list;
 }
 
