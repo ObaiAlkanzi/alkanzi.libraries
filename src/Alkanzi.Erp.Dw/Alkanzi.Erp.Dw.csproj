@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Reusable data-warehouse LOADER (Transform + Load). Callers extract rows
+       however they like (Oracle, HTTP API, tests) and hand them to DwLoader as
+       (source_system, rows); the loader stamps source_system, resolves dim keys
+       and upserts into the Postgres `dw` star schema as SCD Type 2. No source
+       (Oracle/HTTP) dependency lives here — only Npgsql. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Alkanzi.Erp.Dw</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Npgsql" Version="10.0.3" />
+  </ItemGroup>
+
+</Project>

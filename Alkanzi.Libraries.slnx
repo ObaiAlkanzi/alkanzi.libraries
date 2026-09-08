@@ -10,6 +10,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Alkanzi.ApprovalWorkflow/Alkanzi.ApprovalWorkflow.csproj" />
+    <Project Path="src/Alkanzi.Erp.Dw/Alkanzi.Erp.Dw.csproj" />
     <Project Path="src/Alkanzi.Auditable.EntityFrameworkCore/Alkanzi.Auditable.EntityFrameworkCore.csproj" />
     <Project Path="src/Alkanzi.Auditable/Alkanzi.Auditable.csproj" />
     <Project Path="src/Alkanzi.Erp.Application/Alkanzi.Erp.Application.csproj">
