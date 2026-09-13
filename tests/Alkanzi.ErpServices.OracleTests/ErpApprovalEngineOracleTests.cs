@@ -17,8 +17,8 @@ public class ErpApprovalEngineOracleTests(ErpServicesFixture fixture)
 
     // callRegistration dispatches to CALL_REGISTERATION, which is both
     // approvable and workflow-bound; id 1 is a live row.
-    private const string DocType = "imPurchaseOrder";
-    private const int TransId = 2747;
+    private const string DocType = "ApplicationAuto";
+    private const int TransId = 38806;
 
     private readonly ErpServicesFixture _fixture = fixture;
 

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
@@ -70,14 +71,18 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         var rows = await _procedures.QueryAsync(
             "APPROVAL_REVERT_PAK.GET_TRANS_WF",
             cursorParameter: "MCURSOR",
+            // Read optionally: the cursor is opened by APPROVAL_REVERT_PAK, whose shape
+            // can differ between ERP databases. Only DOC_TYPE and TABLE_NAME actually
+            // matter to dispatch — a package that omits the descriptive columns should
+            // not fail the approval with ORA-50033.
             map: reader => new ErpMenu(
-                Str(reader, "DOC_TYPE") ?? string.Empty,
+                OptionalStr(reader, "DOC_TYPE") ?? docType,
                 0,
                 0,
-                IsNull(reader, "BRANCH_ID") ? null : Int(reader, "BRANCH_ID"),
-                Str(reader, "TABLE_NAME"),
-                Str(reader, "DISPLAY_NAME"),
-                Str(reader, "MAIN_DOC_TYPE")),
+                OptionalInt(reader, "BRANCH_ID"),
+                OptionalStr(reader, "TABLE_NAME"),
+                OptionalStr(reader, "DISPLAY_NAME"),
+                OptionalStr(reader, "MAIN_DOC_TYPE")),
             parameters: new Dictionary<string, object?> { ["DOC"] = docType },
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
@@ -179,9 +184,15 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
                 "Most registry rows configure numbering and workflow only, and cannot be dispatched to a transaction.");
         }
 
+        // The table's actual shape drives both the read below and the UPDATE further
+        // down — ERP transaction tables are not uniform, and assuming a fixed column
+        // set fails whole document types. Discovered once per table and cached.
+        var table = SafeTableName(menu.TABLE_NAME!);
+        var columns = await ColumnsOfAsync(table, cancellationToken).ConfigureAwait(false);
+
         // Read the row's approval / tenant / audit columns by table name with raw
         // SQL — no entity type, no context model. Null when missing or soft-deleted.
-        var row = await ReadApprovableAsync(menu.TABLE_NAME!, transId, cancellationToken).ConfigureAwait(false);
+        var row = await ReadApprovableAsync(table, transId, cancellationToken).ConfigureAwait(false);
         if (row is null)
         {
             return ApprovalResult.NotFound(
@@ -295,8 +306,11 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         var id = Convert.ToInt32(transId);
         var now = DateTime.Now;
         var tenant = row as IErpTenantScoped;
-        // Oracle 'DD-MON-YY', e.g. 30-JUL-26.
-        var docDate = row.DOC_DATE.ToString("dd-MMM-yy", CultureInfo.InvariantCulture).ToUpperInvariant();
+        // Oracle 'DD-MON-YY', e.g. 30-JUL-26. A table with no DOC_DATE passes null
+        // rather than a fabricated 01-JAN-01 the procedure would take at face value.
+        var docDate = columns.Contains("DOC_DATE")
+            ? row.DOC_DATE.ToString("dd-MMM-yy", CultureInfo.InvariantCulture).ToUpperInvariant()
+            : null;
 
         // Stamp the audit columns on the transition — no EF save runs, so the engine
         // sets them and writes them in the UPDATE below.
@@ -344,24 +358,54 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
             // Persist the transition on the transaction table itself: the approval
             // columns, the audit columns, and the level's UPDATE_SENTENCE (trusted
             // ERP config, appended to the SET list). No entity, no SaveChanges.
-            var setClause =
-                "APPROVE_STATUS = :p_status, APPROVE_LEVEL = :p_level, WORKFLOW_ID = :p_wf, DIGIT_SIGNATURE = :p_sig, " +
-                "IS_UPDATED = 1, UPDATED_BY = :p_uby, UPDATED_AT = :p_uat";
+            // Set only what the table has, for the same reason the read projects only
+            // what it has: WORKFLOW_ID, DIGIT_SIGNATURE and the audit columns are absent
+            // on plenty of approvable ERP tables, and naming one that isn't there fails
+            // the whole UPDATE with ORA-00904.
+            var sets = new List<string> { "APPROVE_STATUS = :p_status", "APPROVE_LEVEL = :p_level" };
+            foreach (var (column, clause) in new[]
+                     {
+                         ("WORKFLOW_ID", "WORKFLOW_ID = :p_wf"),
+                         ("DIGIT_SIGNATURE", "DIGIT_SIGNATURE = :p_sig"),
+                         ("IS_UPDATED", "IS_UPDATED = 1"),
+                         ("UPDATED_BY", "UPDATED_BY = :p_uby"),
+                         ("UPDATED_AT", "UPDATED_AT = :p_uat"),
+                     })
+            {
+                if (columns.Contains(column))
+                {
+                    sets.Add(clause);
+                }
+            }
+
+            var setClause = string.Join(", ", sets);
             if (!string.IsNullOrWhiteSpace(UpdateSentence))
             {
                 setClause += ", " + UpdateSentence;
             }
 
             await ExecSqlAsync(
-                $"UPDATE {menu.TABLE_NAME} SET {setClause} WHERE ID = :p_id",
+                $"UPDATE {table} SET {setClause} WHERE ID = :p_id",
                 command =>
                 {
                     command.Parameters.Add(new OracleParameter("p_status", OracleDbType.Int32) { Value = row.APPROVE_STATUS });
                     command.Parameters.Add(new OracleParameter("p_level", OracleDbType.Int32) { Value = row.APPROVE_LEVEL });
-                    command.Parameters.Add(new OracleParameter("p_wf", OracleDbType.Int32) { Value = (object?)row.WORKFLOW_ID ?? DBNull.Value });
-                    command.Parameters.Add(new OracleParameter("p_sig", OracleDbType.Varchar2) { Value = (object?)row.DIGIT_SIGNATURE ?? DBNull.Value });
-                    command.Parameters.Add(new OracleParameter("p_uby", OracleDbType.Int32) { Value = actingUser });
-                    command.Parameters.Add(new OracleParameter("p_uat", OracleDbType.Date) { Value = now });
+                    if (columns.Contains("WORKFLOW_ID"))
+                    {
+                        command.Parameters.Add(new OracleParameter("p_wf", OracleDbType.Int32) { Value = (object?)row.WORKFLOW_ID ?? DBNull.Value });
+                    }
+                    if (columns.Contains("DIGIT_SIGNATURE"))
+                    {
+                        command.Parameters.Add(new OracleParameter("p_sig", OracleDbType.Varchar2) { Value = (object?)row.DIGIT_SIGNATURE ?? DBNull.Value });
+                    }
+                    if (columns.Contains("UPDATED_BY"))
+                    {
+                        command.Parameters.Add(new OracleParameter("p_uby", OracleDbType.Int32) { Value = actingUser });
+                    }
+                    if (columns.Contains("UPDATED_AT"))
+                    {
+                        command.Parameters.Add(new OracleParameter("p_uat", OracleDbType.Date) { Value = now });
+                    }
                     command.Parameters.Add(new OracleParameter("p_id", OracleDbType.Int32) { Value = id });
                 },
                 cancellationToken).ConfigureAwait(false);
@@ -561,10 +605,13 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         return _procedures.QueryAsync(
             "APPROVAL_REVERT_PAK.GET_TRANS_WF",
             cursorParameter: "MCURSOR",
+            // As in GetMenuAsync: only WF_ID is load-bearing. MAP_FUN and MULTI_WF are
+            // read optionally, and a NULL WF_ID reads as 0 rather than throwing an
+            // InvalidCastException on DBNull.
             map: reader => new TransactionWorkflow(
-                WfId: Convert.ToInt32(reader["WF_ID"]),
-                MapFunction: reader["MAP_FUN"] as string,
-                MultiWorkflow: reader["MULTI_WF"] is not (null or DBNull) && Convert.ToInt32(reader["MULTI_WF"]) == 1),
+                WfId: OptionalInt(reader, "WF_ID") ?? 0,
+                MapFunction: OptionalStr(reader, "MAP_FUN"),
+                MultiWorkflow: OptionalInt(reader, "MULTI_WF") == 1),
             parameters: new Dictionary<string, object?> { ["DOC"] = docType },
             cancellationToken: cancellationToken);
     }
@@ -756,24 +803,33 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
     /// </summary>
     private async Task<RawApprovable?> ReadApprovableAsync(string tableName, object transId, CancellationToken cancellationToken)
     {
+        var table = SafeTableName(tableName);
+        var columns = await ColumnsOfAsync(table, cancellationToken).ConfigureAwait(false);
+
+        // Only project what the table actually has. ERP transaction tables are far
+        // from uniform — most HRM_* tables carry no WORKFLOW_ID, a few carry no
+        // DOC_DATE / DOC_TYPE / IS_DELETED / DIGIT_SIGNATURE — and a fixed column list
+        // fails the whole approval with ORA-00904 (or ORA-50033 once a name is read
+        // off a result set that never carried it). Absent columns simply read as
+        // their default.
+        var projected = ApprovableColumns.Where(columns.Contains).ToArray();
         var rows = await QuerySqlAsync(
-            "SELECT APPROVE_STATUS, APPROVE_LEVEL, WORKFLOW_ID, DIGIT_SIGNATURE, DOC_DATE, REMARKS, " +
-            $"DOC_TYPE, ORG_ID, COMP_ID, BRANCH_ID, CREATED_BY, IS_DELETED FROM {tableName.Trim()} WHERE ID = :id",
+            $"SELECT {string.Join(", ", projected)} FROM {table} WHERE ID = :id",
             command => command.Parameters.Add(new OracleParameter("id", OracleDbType.Int32) { Value = Convert.ToInt32(transId) }),
             reader => new RawApprovable
             {
                 APPROVE_STATUS = Int(reader, "APPROVE_STATUS"),
                 APPROVE_LEVEL = Int(reader, "APPROVE_LEVEL"),
-                WORKFLOW_ID = IsNull(reader, "WORKFLOW_ID") ? null : Int(reader, "WORKFLOW_ID"),
-                DIGIT_SIGNATURE = Str(reader, "DIGIT_SIGNATURE"),
-                DOC_DATE = Date(reader, "DOC_DATE"),
-                REMARKS = Str(reader, "REMARKS"),
-                DOC_TYPE = Str(reader, "DOC_TYPE"),
-                ORG_ID = Int(reader, "ORG_ID"),
-                COMP_ID = Int(reader, "COMP_ID"),
-                BRANCH_ID = Int(reader, "BRANCH_ID"),
-                CREATED_BY = Int(reader, "CREATED_BY"),
-                IS_DELETED = !IsNull(reader, "IS_DELETED") && Int(reader, "IS_DELETED") == 1,
+                WORKFLOW_ID = columns.Contains("WORKFLOW_ID") && !IsNull(reader, "WORKFLOW_ID") ? Int(reader, "WORKFLOW_ID") : null,
+                DIGIT_SIGNATURE = columns.Contains("DIGIT_SIGNATURE") ? Str(reader, "DIGIT_SIGNATURE") : null,
+                DOC_DATE = columns.Contains("DOC_DATE") ? Date(reader, "DOC_DATE") : default,
+                REMARKS = columns.Contains("REMARKS") ? Str(reader, "REMARKS") : null,
+                DOC_TYPE = columns.Contains("DOC_TYPE") ? Str(reader, "DOC_TYPE") : null,
+                ORG_ID = columns.Contains("ORG_ID") ? Int(reader, "ORG_ID") : 0,
+                COMP_ID = columns.Contains("COMP_ID") ? Int(reader, "COMP_ID") : 0,
+                BRANCH_ID = columns.Contains("BRANCH_ID") ? Int(reader, "BRANCH_ID") : 0,
+                CREATED_BY = columns.Contains("CREATED_BY") ? Int(reader, "CREATED_BY") : 0,
+                IS_DELETED = columns.Contains("IS_DELETED") && !IsNull(reader, "IS_DELETED") && Int(reader, "IS_DELETED") == 1,
             },
             cancellationToken).ConfigureAwait(false);
 
@@ -781,9 +837,92 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         return row is { IS_DELETED: true } ? null : row;
     }
 
+    // The approval / tenant / audit columns the engine reads off a transaction row,
+    // in projection order. Every one is optional except the two the guard below
+    // requires.
+    private static readonly string[] ApprovableColumns =
+    [
+        "APPROVE_STATUS", "APPROVE_LEVEL", "WORKFLOW_ID", "DIGIT_SIGNATURE", "DOC_DATE",
+        "REMARKS", "DOC_TYPE", "ORG_ID", "COMP_ID", "BRANCH_ID", "CREATED_BY", "IS_DELETED",
+    ];
+
+    // Without these there is no row to key on and nothing to move, so the table
+    // cannot be approved at all — say so instead of letting Oracle complain about
+    // one column at a time.
+    private static readonly string[] RequiredApprovableColumns = ["ID", "APPROVE_STATUS", "APPROVE_LEVEL"];
+
+    // Column sets are a property of the schema, not of a request, so they are
+    // discovered once per (database, table) and reused. Keyed by data source so a
+    // process talking to two ERPs does not share one catalogue.
+    private static readonly ConcurrentDictionary<string, HashSet<string>> ColumnCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The columns a transaction table exposes, as the session sees them — so
+    /// synonyms and views resolve the same way the engine's own SQL will.
+    /// </summary>
+    private async Task<HashSet<string>> ColumnsOfAsync(string tableName, CancellationToken cancellationToken)
+    {
+        var source = _context.Database.GetDbConnection().DataSource ?? string.Empty;
+        var key = $"{source}|{tableName}";
+        if (ColumnCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        List<string> names;
+        try
+        {
+            names = await _procedures.ExecuteAsync($"SELECT * FROM {tableName} WHERE 1 = 0", async command =>
+            {
+                await using var reader = await ((OracleCommand)command).ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var found = new List<string>(reader.FieldCount);
+                for (var i = 0; i < reader.FieldCount; i++)
+                {
+                    found.Add(reader.GetName(i));
+                }
+
+                return found;
+            }, CommandType.Text, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OracleException ex)
+        {
+            throw new InvalidOperationException(
+                $"Transaction table '{tableName}' cannot be described ({ex.Message.Split('\n')[0].Trim()}). " +
+                "Its FM_TRANSACTION_MENU.TABLE_NAME does not name a table, view or synonym this connection can see.", ex);
+        }
+
+        var columns = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        var missing = RequiredApprovableColumns.Where(c => !columns.Contains(c)).ToArray();
+        if (missing.Length > 0)
+        {
+            throw new InvalidOperationException(
+                $"Transaction table '{tableName}' is missing {string.Join(", ", missing)}, so it cannot be approved. " +
+                "An approvable table needs an ID key and the APPROVE_STATUS / APPROVE_LEVEL columns.");
+        }
+
+        ColumnCache[key] = columns;
+        return columns;
+    }
+
+    // TABLE_NAME comes from ERP config and is interpolated into SQL, so it must be a
+    // plain identifier — live data has rows whose TABLE_NAME carries stray quotes and
+    // tabs. Rejecting them keeps the interpolation from building broken (or
+    // injectable) SQL.
+    private static string SafeTableName(string tableName)
+    {
+        var trimmed = tableName.Trim();
+        if (trimmed.Length == 0 || !trimmed.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '$' or '#' or '.'))
+        {
+            throw new InvalidOperationException(
+                $"'{tableName}' is not a usable table name. FM_TRANSACTION_MENU.TABLE_NAME must be a plain Oracle identifier.");
+        }
+
+        return trimmed;
+    }
+
     private static DateTime Date(DbDataReader reader, string column)
     {
-        var i = reader.GetOrdinal(column);
+        var i = Ordinal(reader, column);
         return reader.IsDBNull(i) ? default : Convert.ToDateTime(reader.GetValue(i));
     }
 
@@ -857,18 +996,81 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         }, CommandType.Text, cancellationToken);
 
     private static bool IsNull(DbDataReader reader, string column)
-        => reader.IsDBNull(reader.GetOrdinal(column));
+        => reader.IsDBNull(Ordinal(reader, column));
 
     private static string? Str(DbDataReader reader, string column)
     {
-        var i = reader.GetOrdinal(column);
+        var i = Ordinal(reader, column);
         return reader.IsDBNull(i) ? null : reader.GetValue(i)?.ToString();
     }
 
     private static int Int(DbDataReader reader, string column)
     {
-        var i = reader.GetOrdinal(column);
+        var i = Ordinal(reader, column);
         return reader.IsDBNull(i) ? 0 : Convert.ToInt32(reader.GetValue(i));
+    }
+
+    // --- Optional reads, for result sets whose shape the engine does not author:
+    // --- the REF CURSORs opened by APPROVAL_REVERT_PAK. An absent column reads as
+    // --- null rather than throwing, so a package that carries fewer columns than
+    // --- this one expects degrades instead of failing the approval outright.
+
+    private static string? OptionalStr(DbDataReader reader, string column)
+    {
+        var i = TryOrdinal(reader, column);
+        return i < 0 || reader.IsDBNull(i) ? null : reader.GetValue(i)?.ToString();
+    }
+
+    private static int? OptionalInt(DbDataReader reader, string column)
+    {
+        var i = TryOrdinal(reader, column);
+        return i < 0 || reader.IsDBNull(i) ? null : Convert.ToInt32(reader.GetValue(i));
+    }
+
+    private static int TryOrdinal(DbDataReader reader, string column)
+    {
+        for (var i = 0; i < reader.FieldCount; i++)
+        {
+            if (string.Equals(reader.GetName(i), column, StringComparison.OrdinalIgnoreCase))
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// <see cref="DbDataReader.GetOrdinal"/>, but naming the column and the result
+    /// set when it is not there.
+    /// </summary>
+    /// <remarks>
+    /// ODP.NET reports a missing column as a bare
+    /// <c>ORA-50033: Unable to find specified column in result set</c>
+    /// (an <see cref="IndexOutOfRangeException"/>, not an
+    /// <see cref="OracleException"/>) with no hint as to which column or which
+    /// query — which is unusable when the cause is a REF CURSOR whose shape drifted
+    /// between environments. Say what was asked for and what actually came back.
+    /// </remarks>
+    private static int Ordinal(DbDataReader reader, string column)
+    {
+        try
+        {
+            return reader.GetOrdinal(column);
+        }
+        catch (IndexOutOfRangeException ex)
+        {
+            var actual = new string[reader.FieldCount];
+            for (var i = 0; i < reader.FieldCount; i++)
+            {
+                actual[i] = reader.GetName(i);
+            }
+
+            throw new InvalidOperationException(
+                $"Column '{column}' is not in the result set, which carried: {string.Join(", ", actual)}. " +
+                "The query or cursor does not have the shape this engine expects — check the ERP schema " +
+                "or the APPROVAL_REVERT_PAK package on this database.", ex);
+        }
     }
 
     // Registry row read via raw SQL; implements the menu contract so the engine

@@ -73,10 +73,14 @@ services.AddErpDbContext(config.GetConnectionString("Erp")!);
 
 That's the whole integration. To approve a new table, just add its
 `FM_TRANSACTION_MENU` row (`DOC_TYPE` → `TABLE_NAME`) — the engine `UPDATE`s that
-table by name and writes the log; nothing in code changes. The table only needs the
-standard columns every ERP transaction carries (`APPROVE_STATUS`, `APPROVE_LEVEL`,
-`WORKFLOW_ID`, `DIGIT_SIGNATURE`, `DOC_DATE`, `REMARKS`, `DOC_TYPE`, the tenant and
-audit columns). Everything an approval touches — the row's status change, the
+table by name and writes the log; nothing in code changes. The table needs an `ID`
+key and `APPROVE_STATUS` / `APPROVE_LEVEL`; everything else the engine touches
+(`WORKFLOW_ID`, `DIGIT_SIGNATURE`, `DOC_DATE`, `REMARKS`, `DOC_TYPE`, the tenant and
+audit columns) is **optional**. The engine describes each table once, then reads
+and updates only the columns that table actually has — the ERP's transaction tables
+are far from uniform, and most `HRM_*` tables have no `WORKFLOW_ID` at all. A table
+missing the three required columns is refused with a message naming it, not an
+`ORA-00904`. Everything an approval touches — the row's status change, the
 level's `UPDATE_SENTENCE`, the approval-procedure call and the log writes — runs on
 this one connection in a single transaction, so it commits or rolls back as one.
 

@@ -110,7 +110,13 @@ public sealed class ErpApprovalProcessService : IErpApprovalProcessService
                 await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            return new ApprovalProcessResult(false, ex.Message);
+            // Name the routine and the exception type: this catch turns ANY failure
+            // into a ProcessFailed result, and a bare provider message (an ORA- code
+            // with no context) is indistinguishable from one the procedure itself
+            // returned.
+            return new ApprovalProcessResult(
+                false,
+                $"{routine} failed ({ex.GetType().Name}): {ex.Message.Split('\n')[0].Trim()}");
         }
         finally
         {
