@@ -575,6 +575,13 @@ dotnet test tests/Alkanzi.ErpServices.OracleTests
 
 ## Version history
 
+### 4.1.1
+
+- **Rework to level 0 resets `DOC_STATUS` only where the table has it.** The engine used to append `DOC_STATUS = 0`
+  to every rework-to-start UPDATE, which failed with `ORA-00904` on the many approvable tables without a
+  `DOC_STATUS` column. It now checks the table's cached column set first; tables without the column get only
+  the approval / audit columns.
+
 ### 4.1.0
 
 - **New `IErpEInvoiceStagingService` (`AddErpEInvoiceStagingService`)** — stages one Flexion sales document
