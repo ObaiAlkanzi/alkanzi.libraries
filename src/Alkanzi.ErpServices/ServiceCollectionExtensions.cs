@@ -86,6 +86,33 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
+    /// Registers <see cref="EInvoice.IErpEInvoiceStagingService"/> — stages one Flexion sales
+    /// document (FM_SERVICE_HDR / FM_POS_HDR / FM_REVENUE + ID) into the e-invoice staging
+    /// tables, reading the source by key (replaces <c>PR_LOAD_E_INVOICE_FLX</c>).
+    /// </summary>
+    /// <param name="services">The service collection.</param>
+    /// <param name="configure">Optional: staging table names, key column, command timeout.</param>
+    /// <returns>The same <paramref name="services"/>, for chaining.</returns>
+    /// <remarks>
+    /// <code>
+    /// services.AddErpEInvoiceStagingService();          // EI_FLX_ORDERS / EI_FLX_ORDERS_DTL
+    /// services.AddErpDbContext(config.GetConnectionString("Erp")!);
+    /// </code>
+    /// </remarks>
+    public static IServiceCollection AddErpEInvoiceStagingService(
+        this IServiceCollection services,
+        Action<EInvoice.EInvoiceStagingOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        var options = new EInvoice.EInvoiceStagingOptions();
+        configure?.Invoke(options);
+
+        return services.AddScoped<EInvoice.IErpEInvoiceStagingService>(
+            sp => new EInvoice.ErpEInvoiceStagingService(sp.GetRequiredService<ErpDbContext>(), options));
+    }
+
+    /// <summary>
     /// Registers <see cref="ErpDbContext"/> against the ERP's own connection
     /// string — independent of any other <c>DbContext</c> or connection the host
     /// API already uses — pinned to Oracle 19c SQL compatibility, with the audit

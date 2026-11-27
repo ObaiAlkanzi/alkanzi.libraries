@@ -287,8 +287,13 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         string? UpdateSentence = action switch
         {
             ApprovalAction.Submit or ApprovalAction.Approve => level?.UPDATE_SENTENCE,
-            ApprovalAction.Rework => targetLevel == 0 ? "DOC_STATUS = 0" : workflow?.Levels.FirstOrDefault(l => l.LEVEL_ID == targetLevel)?.UPDATE_SENTENCE,
-             
+            // Rework back to the start resets DOC_STATUS — but only on tables that have
+            // it (most approvable tables don't; naming it fails the UPDATE with ORA-00904).
+            // `columns` is the table's real column set, discovered + cached above.
+            ApprovalAction.Rework => targetLevel == 0
+                ? (columns.Contains("DOC_STATUS") ? "DOC_STATUS = 0" : null)
+                : workflow?.Levels.FirstOrDefault(l => l.LEVEL_ID == targetLevel)?.UPDATE_SENTENCE,
+
             // Reject leaves the level alone, recording which level refused it.
             _ => string.Empty,
         };

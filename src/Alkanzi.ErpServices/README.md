@@ -506,6 +506,45 @@ set it yourself for any routine with more than one parameter — Oracle binds by
 position otherwise. If the context has an open transaction, every call enlists in
 it, so a procedure and a `SaveChanges` commit or roll back together.
 
+## E-invoice staging (UAE / SMARTeIS)
+
+`IErpEInvoiceStagingService` stages one Flexion sales document for e-invoicing: give it
+the **source table** (`FM_SERVICE_HDR`, `FM_POS_HDR` or `FM_REVENUE`) and the **header ID**
+(optionally the `DOC_TYPE`, which must then match the row) and it writes the standard
+staging rows — header into `EI_FLX_ORDERS`, lines into `EI_FLX_ORDERS_DTL`, keyed by
+`NSERIAL = source × 10,000,000,000 + ID` — that the SMARTeIS mapper reads.
+
+It replaces the `PR_LOAD_E_INVOICE_FLX` procedure, which copied the document out of the
+all-invoices views (`EI_FLX_ORDERS_V` / `EI_FLX_ORDERS_DTL_V`) and so totalled every
+invoice's lines to stage one (minutes, and an `ORA-01013` timeout from the app). The
+service uses the **same expressions** but for one document: the source header and lines
+are read by key, the lines are staged first and the header totals come from them, and
+"paid so far", the lease project and a credit note's original invoice are looked up for
+that document only. The code maps (`EI_FLX_SELLER`, `EI_FLX_TAX_SCOPE_MAP`,
+`EI_FLX_DOC_TYPE_MAP`, `EI_FLX_AUTHORITY_MAP`) and the buyer view `EI_FLX_BUYER_V` are
+still read from the database.
+
+```csharp
+services.AddErpEInvoiceStagingService();            // EI_FLX_ORDERS / EI_FLX_ORDERS_DTL, key NSERIAL
+services.AddErpDbContext(config.GetConnectionString("Erp")!);
+
+var r = await staging.StageAsync(new EInvoiceStageRequest("FM_SERVICE_HDR", 66477));
+// r.NSerial = 10000066477, r.LineRows, r.AlreadyStaged, r.UnfilledColumns, r.Message
+await staging.StageAsync(new EInvoiceStageRequest("FM_REVENUE", 5512, Reload: true));   // take it again
+await staging.UnstageAsync(10000066477);
+```
+
+- Already staged (header and lines there) → nothing is written, `AlreadyStaged = true`;
+  `Reload: true` deletes the staged copy first. A half-staged copy is replaced.
+- Runs in the context's open transaction when there is one (and does not commit it);
+  otherwise in its own, committed at the end — header and lines together or not at all.
+- Describe-then-insert: only the staging columns that exist are written; staging columns
+  the service does not produce are listed in `UnfilledColumns` (a mapping gap to look at).
+- Failures raise `EInvoiceStagingException` with a message safe to show (unknown table,
+  document missing / deleted / a purchase, DocType mismatch, no lines, Oracle error first line).
+- `EInvoiceStagingOptions` sets the staging table names, key column and command timeout;
+  `SourceOf`, `NSerialOf` and `Split` convert between table + ID and `NSERIAL`.
+
 ## Tests
 
 `Alkanzi.ErpServices.OracleTests` runs against a live ERP connection, supplied
@@ -519,6 +558,10 @@ CURSOR reads flaky.
   that is rolled back — nothing persists to the ERP.
 - Workflow tests exercise the `GET_TRANS_WF` procedure, the `MAP_FUN`
   disambiguation, and the `SM_WORKFLOW_FORMS` / `_LEVELS` load — read-only.
+- E-invoice staging tests stage a service, POS and revenue document by ID inside a
+  rolled-back transaction and check the header totals equal its lines. The view-parity
+  test compares every staged value with the old views (slow, minutes):
+  `dotnet test --filter Category=EInvoiceViewParity`.
 - Procedure tests use anonymous PL/SQL blocks over `dual`, so their assertions
   are deterministic and depend on no schema object, while the binding and
   cursor-reading code is exactly what a real procedure call uses.
@@ -531,6 +574,13 @@ dotnet test tests/Alkanzi.ErpServices.OracleTests
 ```
 
 ## Version history
+
+### 4.1.0
+
+- **New `IErpEInvoiceStagingService` (`AddErpEInvoiceStagingService`)** — stages one Flexion sales document
+  (`FM_SERVICE_HDR` / `FM_POS_HDR` / `FM_REVENUE` + ID) into the e-invoice staging tables by key, replacing the
+  `PR_LOAD_E_INVOICE_FLX` procedure (which totalled every invoice to stage one). Same expressions as the FLX
+  views; sub-second for service / POS documents. See *E-invoice staging*.
 
 ### 4.0.8
 
