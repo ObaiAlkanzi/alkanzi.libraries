@@ -164,4 +164,11 @@ public enum ApprovalAction
 
     /// <summary>Passed: climbs one level.</summary>
     Approve = 4,
+
+    /// <summary>
+    /// Pre-approved: APPROVE_STATUS becomes 5 and the level is left where it is (the chain
+    /// still has to be submitted / approved to finish). Runs the document type's
+    /// FM_TRANSACTION_MENU.PRE_APPROVE_REFLECT as the update sentence, when it has one.
+    /// </summary>
+    PreApproved = 5,
 }

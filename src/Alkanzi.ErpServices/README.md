@@ -575,6 +575,14 @@ dotnet test tests/Alkanzi.ErpServices.OracleTests
 
 ## Version history
 
+### 4.1.2
+
+- **New `ApprovalAction.PreApproved` (5) and `PreApproveAsync`.** Pre-approving sets `APPROVE_STATUS = 5` and
+  leaves the level where it is (the chain is not finished), and runs the document type's
+  `FM_TRANSACTION_MENU.PRE_APPROVE_REFLECT` as the update sentence (read directly — `GET_TRANS_WF` does not return
+  it; empty / missing column = no sentence). Authorization, logging, history and the notification work as for the
+  other actions. A pre-approved row is not terminal: it can still be submitted / approved.
+
 ### 4.1.1
 
 - **Rework to level 0 resets `DOC_STATUS` only where the table has it.** The engine used to append `DOC_STATUS = 0`

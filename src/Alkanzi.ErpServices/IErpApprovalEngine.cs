@@ -54,6 +54,9 @@ public interface IErpApprovalEngine
     /// <summary>Sends a document back for correction: status becomes rework, level drops to <paramref name="targetLevel"/>.</summary>
     Task<ApprovalResult> ReworkAsync(string docType, object transId, int targetLevel, string? remarks = null, int sgId = 0, CancellationToken cancellationToken = default);
 
+    /// <summary>Pre-approves a document: status becomes 5 (pre-approved), the level stays; runs PRE_APPROVE_REFLECT.</summary>
+    Task<ApprovalResult> PreApproveAsync(string docType, object transId, string? remarks = null, int sgId = 0, CancellationToken cancellationToken = default);
+
     /// <summary>
     /// The general form behind the verbs: applies <paramref name="action"/> to
     /// the transaction and saves. Only <see cref="ApprovalAction.Rework"/> uses

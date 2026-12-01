@@ -143,6 +143,10 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         => ApplyApprovalAsync(docType, transId, ApprovalAction.Rework, targetLevel, remarks: remarks, sgId: sgId, cancellationToken: cancellationToken);
 
     /// <inheritdoc />
+    public Task<ApprovalResult> PreApproveAsync(string docType, object transId, string? remarks = null, int sgId = 0, CancellationToken cancellationToken = default)
+        => ApplyApprovalAsync(docType, transId, ApprovalAction.PreApproved, remarks: remarks, sgId: sgId, cancellationToken: cancellationToken);
+
+    /// <inheritdoc />
     public async Task<ApprovalResult> ApplyApprovalAsync(
         string docType,
         object transId,
@@ -278,14 +282,21 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
         row.APPROVE_STATUS = (int)action;
         row.APPROVE_LEVEL = action switch
         {
+            ApprovalAction.PreApproved => row.APPROVE_LEVEL,
             ApprovalAction.Submit or ApprovalAction.Approve => UserLevelId,
             ApprovalAction.Rework => targetLevel,
 
             // Reject leaves the level alone, recording which level refused it.
             _ => row.APPROVE_LEVEL,
         };
+        // Pre-approve runs the document type's PRE_APPROVE_REFLECT (trusted ERP config, like a
+        // level's UPDATE_SENTENCE). GET_TRANS_WF does not return it, so read it from the menu.
+        var preApproveReflect = action == ApprovalAction.PreApproved
+            ? await PreApproveReflectAsync(docType, cancellationToken).ConfigureAwait(false)
+            : null;
         string? UpdateSentence = action switch
         {
+            ApprovalAction.PreApproved => preApproveReflect,
             ApprovalAction.Submit or ApprovalAction.Approve => level?.UPDATE_SENTENCE,
             // Rework back to the start resets DOC_STATUS — but only on tables that have
             // it (most approvable tables don't; naming it fails the UPDATE with ORA-00904).
@@ -961,6 +972,26 @@ public sealed class ErpApprovalEngine : IErpApprovalEngine
     // --- Raw-SQL access to the approval-infrastructure tables. Routed through the
     // --- procedure service, which runs on the context's connection and enlists in
     // --- its ambient transaction — so these share the engine's unit of work.
+
+    // FM_TRANSACTION_MENU.PRE_APPROVE_REFLECT of a document type (null when empty / missing).
+    // Read optionally: a database without the column pre-approves with no update sentence.
+    private async Task<string?> PreApproveReflectAsync(string docType, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var rows = await QuerySqlAsync(
+                "SELECT MAX(PRE_APPROVE_REFLECT) PRE_APPROVE_REFLECT FROM FM_TRANSACTION_MENU WHERE NVL(IS_DELETED, 0) = 0 AND DOC_TYPE = :doc",
+                command => command.Parameters.Add(new OracleParameter("doc", OracleDbType.Varchar2) { Value = docType }),
+                reader => OptionalStr(reader, "PRE_APPROVE_REFLECT"),
+                cancellationToken).ConfigureAwait(false);
+            var v = rows.FirstOrDefault();
+            return string.IsNullOrWhiteSpace(v) ? null : v.Trim();
+        }
+        catch (OracleException)
+        {
+            return null;
+        }
+    }
 
     private Task<List<T>> QuerySqlAsync<T>(
         string sql, Action<OracleCommand> bind, Func<DbDataReader, T> map, CancellationToken cancellationToken)
